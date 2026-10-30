@@ -94,6 +94,8 @@
   .badge{display:inline-block;padding:3px 9px;border-radius:0;font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.04em;background:transparent;border:1px solid currentColor;}
   .badge.unbilled{color:var(--amber);}
   .badge.billed{color:var(--text);}
+  .badge.wip{color:var(--muted);}
+  .badge.ready{color:var(--success);}
   .badge.paid{color:var(--success);}
   .badge.unpaid{color:var(--danger);}
   .muted{color:var(--muted);}
@@ -570,7 +572,8 @@
         endTime: `${String(endH).padStart(2,"0")}:${String(endM).padStart(2,"0")}`,
         category: categories[i%categories.length],
         description: descriptions[i%descriptions.length],
-        invoiceId: null
+        invoiceId: null,
+        readyForBilling: i > 2
       });
     }
     const invoiceId = uid();
@@ -596,7 +599,7 @@
 
   // ---------- Row <-> app-state mapping (Supabase uses snake_case) ----------
   function rowToClient(r){ return {id:r.id, name:r.name, contactPerson:r.contact_person||"", addressLines:r.address_lines||[], phone:r.phone||"", currency:r.currency||"R", rate:Number(r.rate)||0}; }
-  function rowToEntry(r){ return {id:r.id, clientId:r.client_id, invoiceId:r.invoice_id, date:r.date, startTime:(r.start_time||"").slice(0,5), endTime:(r.end_time||"").slice(0,5), category:r.category, description:r.description||""}; }
+  function rowToEntry(r){ return {id:r.id, clientId:r.client_id, invoiceId:r.invoice_id, date:r.date, startTime:(r.start_time||"").slice(0,5), endTime:(r.end_time||"").slice(0,5), category:r.category, description:r.description||"", readyForBilling:!!r.ready_for_billing}; }
   function rowToInvoice(r){ return {id:r.id, clientId:r.client_id, number:r.number, date:r.date, rate:Number(r.rate)||0, currency:r.currency||"R", status:r.status, description:r.description||"Software Services"}; }
   function rowToSender(r){ return {name:r.name||"", tagline:r.tagline||"", addressLines:r.address_lines||[], phone:r.phone||"", email:r.email||"", bank:r.bank||{}}; }
 
@@ -635,7 +638,17 @@
         if(error) throw error;
         state.entries.push(rowToEntry(data));
       } else {
-        state.entries.push({id:uid(), invoiceId:null, ...payload});
+        state.entries.push({id:uid(), invoiceId:null, readyForBilling:false, ...payload});
+      }
+    },
+    async setEntryReady(id, ready){
+      if(mode==="live"){
+        const { data, error } = await supabase.from("entries").update({ready_for_billing: ready}).eq("id", id).select().single();
+        if(error) throw error;
+        const idx = state.entries.findIndex(e=>e.id===id);
+        state.entries[idx] = rowToEntry(data);
+      } else {
+        state.entries.find(e=>e.id===id).readyForBilling = ready;
       }
     },
     async updateEntry(id, payload){
@@ -1018,9 +1031,14 @@
     let rows = entries.map(e=>{
       const client = getClient(e.clientId);
       const hours = calcHours(e.startTime, e.endTime);
-      const billedBadge = e.invoiceId
+      let billedBadge = e.invoiceId
         ? `<span class="badge billed">Invoice ${escapeHtml(getInvoice(e.invoiceId)?.number || "?")}</span>`
         : `<span class="badge unbilled">Unbilled</span>`;
+      if(!e.invoiceId && e.category==="Coding"){
+        billedBadge += e.readyForBilling
+          ? `<br><button class="btn secondary sm" data-ready="${e.id}" data-value="0" title="Click to hold back from invoices" style="margin-top:6px;"><span class="badge ready" style="border:none;padding:0;">✓ Ready to bill</span></button>`
+          : `<br><button class="btn secondary sm" data-ready="${e.id}" data-value="1" title="Still in progress — click when ready to invoice" style="margin-top:6px;"><span class="badge wip" style="border:none;padding:0;">In progress</span></button>`;
+      }
       const actions = e.invoiceId
         ? `<span class="lock">🔒 locked</span>`
         : `<button class="btn secondary sm" data-edit="${e.id}">Edit</button>
@@ -1041,6 +1059,18 @@
     </table>`;
     wrap.querySelectorAll("[data-edit]").forEach(b=>b.addEventListener("click",()=>startEditEntry(b.dataset.edit)));
     wrap.querySelectorAll("[data-del]").forEach(b=>b.addEventListener("click",()=>deleteEntry(b.dataset.del)));
+    wrap.querySelectorAll("[data-ready]").forEach(b=>b.addEventListener("click",()=>toggleEntryReady(b.dataset.ready, b.dataset.value==="1", b)));
+  }
+
+  async function toggleEntryReady(id, ready, btn){
+    btn.disabled = true;
+    try{
+      await Data.setEntryReady(id, ready);
+      renderEntryTable();
+    } catch(err){
+      btn.disabled = false;
+      alert("Could not update this entry: " + err.message);
+    }
   }
 
   function renderLogSummary(){
@@ -1216,8 +1246,11 @@
   // =========================================================
   // INVOICES TAB
   // =========================================================
+  // Coding entries are held back until marked ready, since that work can span months.
+  function isBillable(e){ return e.category!=="Coding" || e.readyForBilling; }
+
   function unbilledEntriesForClient(clientId){
-    return state.entries.filter(e=>e.clientId===clientId && !e.invoiceId)
+    return state.entries.filter(e=>e.clientId===clientId && !e.invoiceId && isBillable(e))
       .sort((a,b)=> a.date===b.date ? a.startTime.localeCompare(b.startTime) : a.date.localeCompare(b.date));
   }
 
@@ -1226,12 +1259,14 @@
     const wrap = document.getElementById("invEntryPicker");
     if(!clientId){ wrap.innerHTML = ""; updateInvTotals(); return; }
     const entries = unbilledEntriesForClient(clientId);
+    const heldBack = state.entries.filter(e=>e.clientId===clientId && !e.invoiceId && !isBillable(e)).length;
+    const heldNote = heldBack ? `<div class="muted" style="margin-bottom:8px;">${heldBack} coding ${heldBack===1?"entry is":"entries are"} still in progress and hidden — mark ${heldBack===1?"it":"them"} ready on the Time Log tab to bill.</div>` : "";
     if(entries.length===0){
-      wrap.innerHTML = '<div class="empty">No unbilled time entries for this client.</div>';
+      wrap.innerHTML = heldNote + '<div class="empty">No unbilled time entries ready for billing for this client.</div>';
       updateInvTotals();
       return;
     }
-    wrap.innerHTML = `<label>Select entries to include</label>` + entries.map(e=>{
+    wrap.innerHTML = `<label>Select entries to include</label>` + heldNote + entries.map(e=>{
       const h = calcHours(e.startTime,e.endTime);
       return `<div class="checkbox-row">
         <input type="checkbox" class="inv-entry-cb" value="${e.id}" checked>
