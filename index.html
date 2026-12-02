@@ -491,7 +491,9 @@
   // Locally these placeholders are harmless no-ops — see README for how to test against a real project.
   const SUPABASE_URL = "__SUPABASE_URL__";
   const SUPABASE_ANON_KEY = "__SUPABASE_ANON_KEY__";
-  const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+  // Its own storage key: every app on nicolaaslabuschagne.github.io shares localStorage, and with
+  // several projects on one server (Homedroid's Supabase lite) the default key would collide.
+  const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { storageKey: "job-logger-auth" } });
 
   if(window.Chart){
     Chart.defaults.color = "#6d8b8f";
