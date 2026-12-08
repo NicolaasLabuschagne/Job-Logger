@@ -887,7 +887,7 @@
     }
     if(!initialAuthHandled) return; // first load is handled by init() below
     // Token refreshes happen on network changes / tab focus; the user and data haven't changed, so skip the reload.
-    if(event==="TOKEN_REFRESHED"){ applySession(session); return; }
+    if(event==="TOKEN_REFRESHED" && mode==="live"){ applySession(session); return; }
     setTimeout(async ()=>{
       applySession(session);
       await Data.loadAll();
@@ -1941,12 +1941,27 @@
   // ---------- Init ----------
   (async function init(){
     updateEntryDateLabel();
-    const { data:{ session } } = await supabase.auth.getSession();
-    applySession(session);
+    // The demo first, at once: none of it needs the server.
+    applySession(null);
     await Data.loadAll();
     renderAuthUI();
     renderLogTab();
+    // Only a browser that was signed in looks for its session, in the background: refreshing it needs the
+    // server, and a slow or unreachable one mustn't hold up the page. After 8 s the demo simply stays.
+    const signedInBefore = !!localStorage.getItem("job-logger-auth");
     initialAuthHandled = true;
+    if(!signedInBefore) return;
+    const area = document.getElementById("authArea");
+    area.innerHTML = `<span class="auth-demo"><i class="fa fa-spinner fa-spin"></i> Signing you in…</span>`;
+    const timeout = new Promise(resolve => setTimeout(() => resolve({ data:{ session:null }, timedOut:true }), 8000));
+    const result = await Promise.race([supabase.auth.getSession(), timeout]);
+    const session = result?.data?.session;
+    if(session && mode !== "live"){
+      applySession(session);
+      await Data.loadAll();
+      renderCurrentTab();
+    }
+    renderAuthUI();
   })();
 
 </script>
